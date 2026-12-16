@@ -208,7 +208,8 @@ class PostgresAdapter(DataAdapter):
                 """INSERT INTO em_campaigns (id,subject,status,to_send,sent,send_at,started_at)
                    VALUES (%s,%s,%s,%s,%s,%s,%s)
                    ON CONFLICT (id) DO UPDATE SET subject=EXCLUDED.subject,status=EXCLUDED.status,
-                   to_send=EXCLUDED.to_send,sent=EXCLUDED.sent,started_at=EXCLUDED.started_at""",
+                   to_send=EXCLUDED.to_send,sent=EXCLUDED.sent,send_at=EXCLUDED.send_at,
+                   started_at=EXCLUDED.started_at""",
                 (camp.id, camp.subject, camp.status, camp.to_send, camp.sent,
                  camp.send_at, camp.started_at),
             )
@@ -302,6 +303,21 @@ class SchemaMapping:
     def col(self, obj: str, standard_field: str) -> str | None:
         return self.raw.get(obj, {}).get("columns", {}).get(standard_field)
 
+    def is_json(self, obj: str, standard_field: str) -> bool:
+        """Whether the physical column is a JSON/JSONB type.
+
+        json.dumps(str) needs an explicit ::jsonb cast when the target
+        column is JSONB (psycopg will not coerce a text param automatically).
+        Production mappings whose column is TEXT should leave this false.
+        """
+        entry = self.raw.get(obj, {})
+        cols = entry.get("json_columns", [])
+        if standard_field in cols:
+            return True
+        # Backward-compatible default: the shipped em_* schema uses JSONB for
+        # Subscriber.tags; assume jsonb for 'tags' unless explicitly declared.
+        return standard_field == "tags" and "json_columns" not in entry
+
     @classmethod
     def from_file(cls, path: str | Path) -> "SchemaMapping":
         import json
@@ -388,7 +404,12 @@ class MappedSQLAdapter(DataAdapter):
         cols = self._cols("Subscriber", *fields)
         pk = self._ident(m.col("Subscriber", "email"))
         tags_col = self._ident(m.col("Subscriber", "tags"))
-        ph = ", ".join(["%s"] * len(fields))
+        # Cast the tags param to jsonb only when the mapping says the column is
+        # JSON. Otherwise a TEXT column would reject `::jsonb`.
+        ph_items = []
+        for f in fields:
+            ph_items.append("%s::jsonb" if m.is_json("Subscriber", f) else "%s")
+        ph = ", ".join(ph_items)
         updates = ", ".join(f"{self._ident(m.col('Subscriber', f))}=EXCLUDED.{self._ident(m.col('Subscriber', f))}"
                             for f in fields if f != "email")
         q = (f"INSERT INTO {self._table('Subscriber')} ({cols}) VALUES ({ph}) "

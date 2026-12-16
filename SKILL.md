@@ -48,6 +48,11 @@ stdio 连接配置见仓库 `deploy/mcp-config.example.json`。用**专门的 AP
 
 演练模式的全部命令都打印一条 JSON（含 `ok` / `message` / 结构化数据），逐条执行即可驱动完整流程。完整对话脚本见 `docs/WALKTHROUGH.md`。
 
+**演练模式的三个用户入口**（对应用户最常问的三件事，务必主动提供，别让用户对着空流程发懵）：
+- **上传邮箱**：`upload-emails --text "粘贴的邮箱"`（换行/逗号/分号分隔，自动去重校验）或 `--file <文本路径>`；也可 `import --csv <标准字段CSV>`。用户贴了名单就直接喂给这个命令。
+- **授权发件设置**：`setup-sender --domain <域名> --sender ses --spf --dkim --dmarc`（声明 SPF/DKIM/DMARC；不全通过时确认包的 Authentication 项会不满足，闸门会拦）。
+- **选模板和内容**：`templates` 列出模板库 → 用户选一个 → `template --name <名> --subject ... --with-unsubscribe` 创建/覆盖内容。建草稿时用 `--template <名>` 指向它。
+
 ## 硬闸门（不可绕过）
 
 > 面向 >1 个收件人的任何发送、排期、test-to-segment，必须先输出**确认包**并等到用户明确批准（"确认发送" / "send it"）。默认一切只做草稿。

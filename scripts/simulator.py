@@ -14,7 +14,10 @@ without approval is refused.
 Usage (all commands print one JSON object to stdout):
     python scripts/simulator.py reset
     python scripts/simulator.py init --sender ses --quota 45000
-    python scripts/simulator.py import --csv examples/subscribers-template.csv
+    python scripts/simulator.py upload-emails --text "a@x.com, b@y.com" --tag active   # paste emails
+    python scripts/simulator.py import --csv examples/subscribers-template.csv          # or CSV
+    python scripts/simulator.py setup-sender --domain example.com --spf --dkim --dmarc  # authorize domain
+    python scripts/simulator.py templates                                                # list template library
     python scripts/simulator.py segment --tag active --within-days 30
     python scripts/simulator.py template --name welcome --subject "Hi {{ .Subscriber.Name }}" --with-unsubscribe
     python scripts/simulator.py draft --subject "新品通知" --template welcome --segment active
@@ -37,6 +40,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -45,7 +49,9 @@ from pathlib import Path
 from models import Subscriber, Campaign, StatsSnapshot, ProviderProfile, to_dict
 import analyze as analyze_mod
 
-STATE_PATH = Path(__file__).resolve().parent / ".sim-state.json"
+# Tests (and power users) can override the state file via env so running the
+# test suite never wipes an in-progress drill in the global state file.
+STATE_PATH = Path(os.environ.get("SIM_STATE_PATH", str(Path(__file__).resolve().parent / ".sim-state.json")))
 
 # Allowed status transitions, mirrored from SKILL.md / references/campaign-status.md.
 TRANSITIONS = {
@@ -176,29 +182,115 @@ def cmd_init(args, state):
                 provider=state["provider"])
 
 
+def _add_subscribers(state, rows: list[dict], tags: list[str] | None = None) -> tuple[int, int]:
+    """Upsert subscriber rows by email. Returns (added, skipped).
+
+    added counts distinct emails actually written; duplicate emails within the
+    same batch overwrite (last wins) but count once, so callers can trust the
+    number as the real audience size contribution.
+    """
+    added, skipped = 0, 0
+    touched: set[str] = set()
+    index = {s["email"]: i for i, s in enumerate(state["subscribers"])}
+    for row in rows:
+        email = (row.get("email") or "").strip()
+        if not email or "@" not in email:
+            skipped += 1
+            continue
+        raw = dict(row)
+        raw["email"] = email
+        row_tags = [t.strip() for t in (row.get("tags") or "").split("|") if t.strip()] if isinstance(row.get("tags"), str) else list(row.get("tags") or [])
+        if tags:
+            row_tags = list(dict.fromkeys(row_tags + tags))
+        raw["tags"] = row_tags
+        if email in index:
+            state["subscribers"][index[email]] = raw
+        else:
+            index[email] = len(state["subscribers"])
+            state["subscribers"].append(raw)
+        if email not in touched:
+            touched.add(email)
+            added += 1
+    return added, skipped
+
+
 def cmd_import(args, state):
     path = Path(args.csv)
     if not path.exists():
         return emit("import", False, f"CSV 不存在：{path}")
-    added, skipped = 0, 0
     with path.open(encoding="utf-8-sig", newline="") as f:
-        reader = csv.DictReader(f)
-        for row in reader:
-            email = (row.get("email") or "").strip()
-            if not email:
-                skipped += 1
-                continue
-            raw = dict(row)
-            raw["email"] = email
-            raw["tags"] = [t.strip() for t in (row.get("tags") or "").split("|") if t.strip()]
-            # overwrite same email to keep state idempotent
-            state["subscribers"] = [s for s in state["subscribers"] if s["email"] != email]
-            state["subscribers"].append(raw)
-            added += 1
+        rows = list(csv.DictReader(f))
+    added, skipped = _add_subscribers(state, rows)
     audit(state, "import", f"csv={path.name} added={added} skipped={skipped}")
     save(state)
     return emit("import", True, f"已导入 {added} 位订阅者（跳过 {skipped} 行空邮箱）。",
                 imported=added, skipped=skipped, total=len(state["subscribers"]))
+
+
+def cmd_upload_emails(args, state):
+    """Paste emails directly (one per line / comma or semicolon separated).
+
+    Lets a user in a fresh conversation 'upload' their list without first
+    creating a CSV file -- agent passes the pasted text via --text or --file.
+    """
+    raw_text = ""
+    if args.text:
+        raw_text = args.text
+    elif args.file:
+        p = Path(args.file)
+        if not p.exists():
+            return emit("upload-emails", False, f"文件不存在：{p}")
+        raw_text = p.read_text(encoding="utf-8-sig")
+    else:
+        return emit("upload-emails", False, "请提供 --text（粘贴的邮箱文本）或 --file（文本文件路径）。")
+    import re
+    emails = re.split(r"[\s,;，；]+", raw_text)
+    rows = [{"email": e, "name": "", "status": "active", "tags": "|".join(args.tag or []),
+             "last_engaged_at": "", "engagement_score": args.score} for e in emails if e.strip()]
+    added, skipped = _add_subscribers(state, rows)
+    audit(state, "upload-emails", f"pasted added={added} skipped={skipped} tags={args.tag}")
+    save(state)
+    return emit("upload-emails", True,
+                f"已从粘贴内容导入 {added} 个邮箱（跳过 {skipped} 个无效/空值）。" +
+                (f" 已打标签：{args.tag}" if args.tag else ""),
+                imported=added, skipped=skipped, total=len(state["subscribers"]), tags=args.tag or [])
+
+
+def cmd_setup_sender(args, state):
+    """Authorize the sending domain: provider, domain and SPF/DKIM/DMARC status.
+
+    In a drill nothing is really authenticated -- the user declares status, and
+    the confirmation package's Authentication item reads from here.
+    """
+    auth = {"spf": args.spf, "dkim": args.dkim, "dmarc": args.dmarc}
+    verified = all(auth.values())
+    state["sender_auth"] = {
+        "provider": args.sender,
+        "domain": args.domain,
+        "from_email": args.from_email or f"newsletter@{args.domain}",
+        "auth": auth,
+        "all_verified": verified,
+        "note": "演练：仅记录用户声明，不做真实 DNS 校验；真实环境请在发件商处完成认证。",
+        "set_at": datetime.now(timezone.utc).isoformat(),
+    }
+    # keep provider profile in sync if user gave quota/rate
+    if args.quota:
+        p = ProviderProfile(args.sender, args.quota, args.rate or 1000, True, False)
+        state["provider"] = to_dict(p)
+    audit(state, "setup-sender", f"provider={args.sender} domain={args.domain} verified={verified}")
+    save(state)
+    msg = (f"发件授权设置完成：{args.sender} / {args.domain} / 发件人 {state['sender_auth']['from_email']}。"
+           + (" SPF/DKIM/DMARC 全部声明通过。" if verified else " ⚠ 认证未全部声明通过，确认包的 Authentication 项会不满足。"))
+    return emit("setup-sender", verified, msg, sender_auth=state["sender_auth"])
+
+
+def cmd_list_templates(args, state):
+    tpls = state.get("templates", {})
+    if not tpls:
+        return emit("templates", True, "模板库为空。用 template 命令创建，或在演练里先建一个。", templates=[])
+    items = [{"name": v["name"], "subject": v.get("subject", ""),
+              "has_unsubscribe": v.get("has_unsubscribe", False)} for v in tpls.values()]
+    return emit("templates", True, f"模板库共 {len(items)} 个。建草稿时用 --template <name> 选择。", templates=items)
 
 
 def cmd_segment(args, state):
@@ -307,8 +399,11 @@ def cmd_confirmation(args, state):
     tpl = state["templates"].get(c["template"], {})
     provider = state["provider"]
     aud_count = seg.get("count")
-    provider_name = provider["name"] if provider else "未设定"
-    auth_declared = bool(args.auth_verified)  # in a drill, user declares; never auto-true
+    sender_auth = state.get("sender_auth")
+    provider_name = (sender_auth or {}).get("provider") or (provider["name"] if provider else "未设定")
+    # Authentication truth comes from the setup-sender declaration; --auth-verified
+    # is kept as a backward-compatible shortcut. Never auto-true.
+    auth_declared = (sender_auth.get("all_verified", False) if sender_auth else False) or bool(args.auth_verified)
     pkg = {
         "campaign_id": c["id"],
         "audience": {
@@ -331,8 +426,10 @@ def cmd_confirmation(args, state):
         },
         "authentication": {
             "provider": provider_name,
+            "domain": (sender_auth or {}).get("domain"),
+            "from_email": (sender_auth or {}).get("from_email"),
             "spf_dkim_dmarc_verified": auth_declared, "ok": auth_declared,
-            "note": "演练里由你声明；真实环境需在发件商域名处完成认证。" if not auth_declared else "已由你声明通过（模拟）。",
+            "note": "演练里由你声明；真实环境需在发件商域名处完成认证。" if not auth_declared else "已由 setup-sender 声明通过（模拟）。",
         },
         "seed_test": {
             "done": c["seed_test_done"], "result": c["seed_test_result"],
@@ -492,7 +589,13 @@ def cmd_cancel(args, state):
     cur = c["status"]
     if cur == "scheduled":
         err = _transition(state, c, "draft")
-        flavor = "完全撤销：退回 draft，一封未发。"
+        # Full undo invalidates the earlier approval: audience/content may have
+        # changed, so re-scheduling requires a fresh confirmation + approval.
+        c["approved"] = False
+        c.pop("approved_by", None)
+        c.pop("approved_at", None)
+        c["confirmation"] = None
+        flavor = "完全撤销：退回 draft，一封未发；原批准已失效，重排需重新确认+批准。"
     elif cur in ("running", "paused"):
         err = _transition(state, c, "cancelled")
         flavor = "叫停后续；已提交给发信通道的邮件收不回。"
@@ -617,6 +720,25 @@ def build_parser():
     p = sub.add_parser("import", help="从标准字段 CSV 导入订阅者")
     p.add_argument("--csv", required=True)
 
+    p = sub.add_parser("upload-emails", help="直接粘贴邮箱文本导入（无需 CSV 文件）")
+    src = p.add_mutually_exclusive_group(required=True)
+    src.add_argument("--text", help="粘贴的邮箱文本（换行/逗号/分号分隔）")
+    src.add_argument("--file", help="含邮箱的文本文件路径")
+    p.add_argument("--tag", action="append", help="给导入的邮箱打标签，可多次")
+    p.add_argument("--score", type=float, default=0.5)
+
+    p = sub.add_parser("setup-sender", help="授权发件设置（发件商/域名/SPF·DKIM·DMARC 声明）")
+    p.add_argument("--sender", default="ses")
+    p.add_argument("--domain", required=True)
+    p.add_argument("--from-email")
+    p.add_argument("--quota", type=int)
+    p.add_argument("--rate", type=int)
+    p.add_argument("--spf", action="store_true")
+    p.add_argument("--dkim", action="store_true")
+    p.add_argument("--dmarc", action="store_true")
+
+    sub.add_parser("templates", help="列出可选模板库")
+
     p = sub.add_parser("segment", help="实时查询活跃分群人数")
     p.add_argument("--tag")
     p.add_argument("--within-days", type=int)
@@ -686,7 +808,9 @@ def main(argv=None):
     args = ap.parse_args(argv)
     state = load()
     handlers = {
-        "reset": cmd_reset, "init": cmd_init, "import": cmd_import, "segment": cmd_segment,
+        "reset": cmd_reset, "init": cmd_init, "import": cmd_import,
+        "upload-emails": cmd_upload_emails, "setup-sender": cmd_setup_sender,
+        "templates": cmd_list_templates, "segment": cmd_segment,
         "template": cmd_template, "draft": cmd_draft, "preview": cmd_preview,
         "seed-test": cmd_seed_test, "confirmation": cmd_confirmation, "approve": cmd_approve,
         "schedule": cmd_schedule, "status": cmd_status, "advance": cmd_advance,

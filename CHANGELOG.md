@@ -1,5 +1,33 @@
 # Changelog
 
+## v1.3.0 (2026-12-16)
+
+按用户提交的问题清单逐条修复（P0×1 / P1×3 / P2×4 / P3×2），并补齐三个用户入口。
+
+**P0 · 安装副本残缺**
+- 根因：WorkBuddy 安装目录当初只装了核心文件，缺 deploy/examples/docs/tests/README/LICENSE；SKILL.md 引用了这些文件导致新对话按图索骥找不到。源仓库本身完整。安装副本已补齐到与仓库一致。
+
+**P1 · 数据 bug（均附回归测试）**
+- P1-1 `collect.py`：`delivered/views/unsubscribes=0` 被 `or` 回退成其他字段，送达数据虚高；改用 `_first_present` 显式判空
+- P1-2 `analyze.py`：`captured_at=None` 与 datetime 混排抛 TypeError；统一 `_sort_key` 元组排序，兼容 aware/naive
+- P1-3 `collect.py`：采集无翻页，>1000 订阅者被静默截断；加 `_collect_paged` 翻页循环（受众人数不再少算）
+
+**P2 / P3**
+- P2-1 `db.py`：PostgresAdapter.upsert_campaign 补 send_at
+- P2-2 `db.py`：MappedSQLAdapter tags 按映射声明加 `::jsonb` cast（`SchemaMapping.is_json`）
+- P2-3 `test_simulation.py`：测试改用 `SIM_STATE_PATH` 隔离状态，跑测试不再清空用户演练进度
+- P2-4 `analyze.py`：best_send_time 明确标 `not_implemented`，不再伪装成已实现能力
+- P3-1 `analyze.py`：diagnose 指定不存在的 campaign_id 返回明确错误，不再静默回退全量
+- P3-2 `simulator.py`：完全撤销（scheduled→draft）时清除批准与确认包，重排需重新确认+批准（最严闸门）
+
+**三个用户入口（用户反馈"没有上传邮箱/授权发件/选模板"）**
+- `upload-emails --text/--file`：直接粘贴邮箱文本导入，自动去重校验
+- `setup-sender --domain --spf --dkim --dmarc`：授权发件设置，结果接入确认包 Authentication 项
+- `templates`：列出模板库供选择；WALKTHROUGH 改为 14 步，覆盖这三个入口
+
+**新增测试**：`tests/test_regressions.py`（12 项）、`tests/test_user_entries.py`（7 项）
+**验证**：5 套测试共 56 项全绿 + 5 文件编译通过。全程无真实发信。
+
 ## v1.2.0 (2026-12-16)
 
 新增「演练模式」——让用户在全新 WorkBuddy 对话里，纯靠对话就能走完整邮件营销流程并验收，无需真实 listmonk / MCP / 发信账号。

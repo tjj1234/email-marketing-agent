@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -16,6 +17,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SCRIPTS = HERE.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
+
+# Isolate test state so running the suite never wipes an in-progress real drill.
+_TMP = tempfile.TemporaryDirectory(prefix="em-sim-test-")
+os.environ["SIM_STATE_PATH"] = str(Path(_TMP.name) / "sim-state.json")
 
 import simulator as sim  # noqa: E402
 
@@ -109,12 +114,19 @@ def main():
     _, r = run(["status", "--campaign", "1"])
     check("sim.status queued approx", r["ok"] and r["status"]["queued_approx"] == 2 and "近似" in r["status"]["queued_note"])
 
-    # undo flavor 1: scheduled -> draft (full undo)
+    # undo flavor 1: scheduled -> draft (full undo), approval invalidated
     _, r = run(["cancel", "--campaign", "1"])
     check("sim.cancel scheduled->draft full undo", r["ok"] and r["campaign"]["status"] == "draft" and "一封未发" in r["message"])
-
-    # re-schedule, advance to running, then pause/resume
+    check("P3-2 approval cleared after full undo", r["campaign"]["approved"] is False and r["campaign"]["confirmation"] is None)
+    # re-schedule without fresh approval must be refused
+    _, r = run(["schedule", "--campaign", "1", "--at", "2026-12-20T09:00:00"])
+    check("P3-2 re-schedule needs fresh approval", (not r["ok"]) and "批准" in r["message"])
+    # fresh confirmation + approval then re-schedule
+    run(["confirmation", "--campaign", "1", "--auth-verified"])
+    run(["approve", "--campaign", "1", "--by", "tester"])
     run(["schedule", "--campaign", "1", "--at", "2026-12-20T09:00:00"])
+
+    # advance to running, then pause/resume
     _, r = run(["advance", "--campaign", "1", "--delta", "1"])
     check("sim.advance -> running", r["ok"] and r["campaign"]["status"] == "running" and r["campaign"]["sent"] == 1)
 
@@ -141,7 +153,7 @@ def main():
     check("sim.state persisted", r["ok"] and r["state"]["campaigns"]["1"]["status"] == "finished"
           and r["state"]["snapshots"] == 1 and r["state"]["subscribers"] == 4)
 
-    # reset cleans
+    # reset cleans (only the isolated temp state file, never the real drill state)
     run(["reset"])
     _, r = run(["state"])
     check("sim.reset cleans state", r["ok"] and r["state"]["subscribers"] == 0 and r["state"]["campaigns"] == {})

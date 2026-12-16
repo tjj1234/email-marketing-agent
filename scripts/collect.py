@@ -45,6 +45,20 @@ def _as_int(v) -> int:
         return 0
 
 
+def _first_present(d: dict, *keys, default=0):
+    """Return the first key that is explicitly present (value is not None).
+
+    Do NOT use `a or b` here: a legitimate 0 (e.g. delivered=0 when every mail
+    bounced) is falsy and would silently fall back to `sent`, inflating the
+    delivered count and corrupting bounce/deliverability diagnostics.
+    """
+    for k in keys:
+        v = d.get(k)
+        if v is not None:
+            return _as_int(v)
+    return _as_int(default)
+
+
 def _as_dt(v):
     """Parse an ISO datetime string from the API into a datetime object.
     The standard model expects datetime; passing raw strings breaks is_active()
@@ -58,13 +72,40 @@ def _as_dt(v):
         return None
 
 
+def _collect_paged(base_url, user, password, resource: str, query: str = "",
+                   per_page: int = 1000, max_pages: int = 10000) -> tuple[list, bool]:
+    """Fetch every page of a listmonk collection resource.
+
+    Returns (items, hit_cap). A single request is silently truncated at
+    per_page; for subscribers that means people are missing from the audience
+    count -- unacceptable when the skill promises 'real count, never estimate'.
+    `hit_cap` is True when we stopped at max_pages (a safety valve).
+    """
+    items: list = []
+    page = 1
+    hit_cap = False
+    while page <= max_pages:
+        path = f"{resource}?per_page={per_page}&page={page}"
+        if query:
+            from urllib.parse import quote
+            path += "&query=" + quote(query)
+        data = _request(base_url, user, password, path)
+        batch = data.get("data", []) or []
+        items.extend(batch)
+        if len(batch) < per_page:
+            break
+        page += 1
+    else:
+        hit_cap = True
+    return items, hit_cap
+
+
 def collect_campaigns(base_url, user, password, campaign_id=None) -> list[Campaign]:
     if campaign_id is not None:
         data = _request(base_url, user, password, f"campaigns/{campaign_id}")
         items = [data.get("data", data)]
     else:
-        data = _request(base_url, user, password, "campaigns?per_page=100")
-        items = data.get("data", [])
+        items, _ = _collect_paged(base_url, user, password, "campaigns", per_page=100)
     out = []
     for c in items:
         if isinstance(c, dict) and c.get("id"):
@@ -87,24 +128,20 @@ def collect_stats(base_url, user, password, campaign_id) -> StatsSnapshot:
     return StatsSnapshot(
         campaign_id=campaign_id,
         sent=_as_int(d.get("sent")),
-        delivered=_as_int(d.get("delivered") or d.get("sent")),
-        views=_as_int(d.get("views") or d.get("opened")),
+        delivered=_first_present(d, "delivered", "sent"),
+        views=_first_present(d, "views", "opened"),
         clicks=_as_int(d.get("clicks")),
         bounces=_as_int(d.get("bounces")),
         complaints=_as_int(d.get("complaints")),
-        unsubscribes=_as_int(d.get("unsubscribes") or d.get("unsub")),
+        unsubscribes=_first_present(d, "unsubscribes", "unsub"),
         captured_at=datetime.now(),
     )
 
 
 def collect_subscribers(base_url, user, password, query="") -> list[Subscriber]:
-    path = "subscribers?per_page=1000"
-    if query:
-        from urllib.parse import quote
-        path += "&query=" + quote(query)
-    data = _request(base_url, user, password, path)
+    items, _ = _collect_paged(base_url, user, password, "subscribers", query=query, per_page=1000)
     out = []
-    for s in data.get("data", []):
+    for s in items:
         if isinstance(s, dict) and s.get("email"):
             out.append(Subscriber(
                 email=s["email"],

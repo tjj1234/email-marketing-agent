@@ -16,6 +16,7 @@ import argparse
 import json
 import sys
 from collections import defaultdict
+from datetime import datetime
 from statistics import mean
 
 from db import get_adapter
@@ -34,9 +35,22 @@ def _pct(v):
     return None if v is None else round(v * 100, 2)
 
 
+def _sort_key(s: "StatsSnapshot"):
+    """Total order over snapshots, safe when captured_at is None.
+
+    The old key `(x.captured_at or x.campaign_id * 0)` mixed int and datetime,
+    raising TypeError whenever some snapshots lacked a timestamp. Use a
+    uniform tuple: (has_time, time_or_min, campaign_id).
+    """
+    t = s.captured_at
+    if t is not None and t.tzinfo is not None:
+        t = t.replace(tzinfo=None)  # normalize aware -> naive for comparison
+    return (t is not None, t or datetime.min, s.campaign_id)
+
+
 def latest_per_campaign(history: list[StatsSnapshot]) -> dict[int, StatsSnapshot]:
     out = {}
-    for s in sorted(history, key=lambda x: (x.captured_at or x.campaign_id * 0)):
+    for s in sorted(history, key=_sort_key):
         out[s.campaign_id] = s  # last write wins -> latest snapshot
     return out
 
@@ -69,7 +83,7 @@ def overview(history: list[StatsSnapshot]) -> dict:
 
 def trend(history: list[StatsSnapshot]) -> dict:
     """List growth / engagement trend across collected snapshots."""
-    points = sorted(history, key=lambda x: x.captured_at or x.campaign_id * 0)
+    points = sorted(history, key=_sort_key)
     series = []
     for s in points:
         series.append({
@@ -118,6 +132,11 @@ def compare(history: list[StatsSnapshot]) -> dict:
 
 def diagnose(history: list[StatsSnapshot], campaign_id: int | None = None) -> dict:
     latest = latest_per_campaign(history)
+    if campaign_id is not None and campaign_id not in latest:
+        # Never silently fall back to all campaigns: the user thinks they are
+        # looking at one campaign's diagnosis but sees everything instead.
+        return {"findings": [{"level": "error", "campaign_id": campaign_id,
+                              "message": f"活动 #{campaign_id} 不存在（或尚无采集数据），无法诊断。"}]}
     targets = {campaign_id: latest[campaign_id]} if campaign_id in latest else latest
     findings = []
     for cid, s in targets.items():
@@ -145,12 +164,11 @@ def diagnose(history: list[StatsSnapshot], campaign_id: int | None = None) -> di
 
 
 def best_send_time(history: list[StatsSnapshot]) -> dict:
-    # Placeholder that documents the data requirement: needs started_at per campaign
-    # joined to stats. Currently groups by campaign_id as a proxy; real deploy can
-    # extend StatsSnapshot with a started_at field.
+    # Honestly marked as not implemented. It used to return a placeholder that
+    # looked like a feature while being advertised as core value in SKILL.md.
     return {
-        "status": "needs_started_at_join",
-        "note": "最佳发送时段需要把 campaign.started_at 与 stats 关联；当前标准快照未带 started_at，采集后可在此扩展。",
+        "status": "not_implemented",
+        "note": "最佳发送时段尚未实现：需要把 campaign.started_at 与 stats 关联后按周几/时段聚合。此项不计入已交付分析能力。",
     }
 
 
@@ -197,8 +215,8 @@ def render_text(report: dict) -> str:
         lines.append(f"\n== 趋势 ==\n方向: {report['direction']} | 平均打开率: {report['open_rate_avg_pct']}%")
         for p in report["points"]:
             lines.append(f"  {p['captured_at']} c{p['campaign_id']} 打开率={p['open_rate_pct']}%")
-    if "status" in report and report["status"] == "needs_started_at_join":
-        lines.append("\n== 最佳发送时段 ==\n" + report["note"])
+    if "status" in report and report["status"] == "not_implemented":
+        lines.append("\n== 最佳发送时段（未实现，仅供参考） ==\n" + report["note"])
     return "\n".join(lines)
 
 
