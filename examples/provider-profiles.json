@@ -1,0 +1,32 @@
+{
+  "_comment": "Sender capability profiles. Skill only knows profiles, never 'SES vs Postmark'. credential_ref is the NAME of an env var/secret, never a key. Adjust numbers to your actual account limits.",
+  "profiles": [
+    {
+      "name": "ses",
+      "max_per_day": 50000,
+      "rate_per_min": 1000,
+      "supports_batch": true,
+      "bounce_webhook": true,
+      "credential_ref": "AWS_SES_API_KEY",
+      "notes": "Needs SPF/DKIM/DMARC on sending domain. Sandbox must be lifted for real recipients."
+    },
+    {
+      "name": "postmark",
+      "max_per_day": 10000,
+      "rate_per_min": 500,
+      "supports_batch": true,
+      "bounce_webhook": true,
+      "credential_ref": "POSTMARK_API_TOKEN",
+      "notes": "Message streams: separate transactional from broadcast."
+    },
+    {
+      "name": "smtp-generic",
+      "max_per_day": 2000,
+      "rate_per_min": 100,
+      "supports_batch": false,
+      "bounce_webhook": false,
+      "credential_ref": "SMTP_PASSWORD",
+      "notes": "Generic SMTP. Low rate -> collector must respect rate_per_min."
+    }
+  ]
+}

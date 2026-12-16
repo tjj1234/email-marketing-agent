@@ -1,0 +1,16 @@
+# Minimal listmonk config. Connection settings come from env in docker-compose.
+# See https://listmonk.app/docs/ for the full reference.
+[app]
+address = "0.0.0.0:9000"
+# Set a long random string via env in production (LISTMONK_app__key).
+
+[db]
+# Overridden by LISTMONK_db__* environment variables in docker-compose.yml
+ssl_mode = "disable"
+max_open = 25
+max_idle = 25
+max_lifetime = "300s"
+
+[smtp]
+# Configure your sender (SES/Postmark/SMTP) in the admin UI or via env:
+# LISTMONK_smtp__host, __port, __username, __password, __from_address

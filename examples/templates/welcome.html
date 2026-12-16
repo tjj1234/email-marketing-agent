@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:0;background:#f4f4f0;font-family:-apple-system,'Segoe UI',sans-serif">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f4f0;padding:32px 16px">
+    <tr><td align="center">
+      <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;background:#fff;border-radius:12px;overflow:hidden">
+        <tr><td style="padding:32px">
+          <h1 style="font-size:22px;margin:0 0 16px">欢迎加入 {{ .Subscriber.Name }} 👋</h1>
+          <p style="font-size:15px;color:#333;line-height:1.6;margin:0 0 16px">
+            很高兴见到你。这里是你承诺的内容——每周一封，讲清楚一件事，不灌水。
+          </p>
+          <p style="font-size:15px;color:#333;line-height:1.6;margin:0 0 24px">
+            先做一件事：把我们的发件地址加进通讯录，这样后续邮件不会进垃圾箱。
+          </p>
+          <a href="{{ .Campaign.URL }}" style="display:inline-block;background:#185fa5;color:#fff;padding:12px 24px;border-radius:8px;text-decoration:none;font-size:15px">开始阅读</a>
+        </td></tr>
+        <tr><td style="padding:20px 32px;background:#fafaf7;border-top:1px solid #eee;font-size:12px;color:#888;line-height:1.6">
+          你收到这封邮件是因为订阅了 {{ .List.Name }}。<br>
+          <a href="{{ UnsubscribeURL }}" style="color:#888">退订</a> · 我们尊重你的选择，随时可退订。
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>

@@ -1,0 +1,4 @@
+﻿email,name,status,tags,subscribed_at,last_engaged_at,engagement_score
+alice@example.com,Alice,active,"active;vip",2026-01-15,2026-12-10,8.5
+bob@example.com,Bob,active,"newsletter",2026-03-02,2026-11-20,3.2
+carol@example.com,Carol,unsubscribed,"",2025-08-11,,0

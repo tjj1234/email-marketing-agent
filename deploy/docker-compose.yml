@@ -1,0 +1,36 @@
+# Self-hosted listmonk + PostgreSQL. Software cost = 0; you pay only for
+# outbound email (SES/Postmark/SMTP) and the server.
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: listmonk
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-change-me}
+      POSTGRES_DB: listmonk
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "listmonk"]
+      interval: 10s
+      retries: 5
+
+  listmonk:
+    image: listmonk/listmonk:latest
+    restart: unless-stopped
+    ports:
+      - "9000:9000"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      - LISTMONK_db__host=db
+      - LISTMONK_db__port=5432
+      - LISTMONK_db__user=listmonk
+      - LISTMONK_db__password=${DB_PASSWORD:-change-me}
+      - LISTMONK_db__database=listmonk
+    volumes:
+      - ./listmonk.toml:/listmonk.toml:ro
+
+volumes:
+  pgdata:

@@ -1,0 +1,10 @@
+{
+  "_comment": "Copy to config.json. Secrets can be supplied via env LISTMONK_URL / LISTMONK_USER / LISTMONK_PASSWORD instead of here. Never commit real credentials.",
+  "listmonk_url": "https://your-listmonk-host:9000",
+  "listmonk_user": "your-api-user",
+  "listmonk_password": "your-api-token",
+  "database": {
+    "type": "sqlite",
+    "path": "em.db"
+  }
+}

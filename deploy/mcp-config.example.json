@@ -1,0 +1,14 @@
+{
+  "_comment": "MCP server config. Replace URL/user/password via env; use a dedicated low-privilege API user, NOT admin. Server name 'listmonk' makes tools mcp__listmonk__* so SKILL.md needs zero edits.",
+  "mcpServers": {
+    "listmonk": {
+      "command": "uvx",
+      "args": ["listmonk-mcp@0.2.0"],
+      "env": {
+        "LISTMONK_MCP_URL": "https://your-listmonk-host:9000",
+        "LISTMONK_MCP_USERNAME": "your-api-user",
+        "LISTMONK_MCP_PASSWORD": "your-api-token"
+      }
+    }
+  }
+}
