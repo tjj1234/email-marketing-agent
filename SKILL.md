@@ -1,6 +1,6 @@
 ---
 name: email-marketing
-description: 通过自托管的 listmonk + PostgreSQL 做邮件营销——管理订阅者与分群、撰写活动、去 AI 味文案、送达率诊断、预览与种子测试、排期与发送、查看发送状态与撤销、拉回数据并做整体分析。任何发给多人（>1 收件人）的动作必须先产出确认包并取得人工批准，未批准只出草稿。当用户要写 newsletter、营销活动、欢迎/弃购/召回序列、导入订阅者、排查进垃圾箱或打开率下滑、查看活动进度/撤销发送、看数据或复盘效果时使用。
+description: 通过自托管的 listmonk + PostgreSQL 做邮件营销——管理订阅者与分群、撰写活动、去 AI 味文案、送达率诊断、预览与种子测试、排期与发送、查看发送状态与撤销、拉回数据并做整体分析。任何发给多人（>1 收件人）的动作必须先产出确认包并取得人工批准，未批准只出草稿。当用户要写 newsletter、营销活动、欢迎/弃购/召回序列、导入订阅者、排查进垃圾箱或打开率下滑、查看活动进度/撤销发送、看数据或复盘效果时使用。想演练/测试完整邮件营销流程、或尚未连接真实 listmonk 时，用本地演练模式（scripts/simulator.py）走全流程，全程不真实发信。
 whenToUse: 邮件营销、EDM、newsletter、群发、订阅者管理、邮件送达率、邮件活动排期、发送状态、撤销发送、邮件数据分析
 ---
 
@@ -31,6 +31,22 @@ whenToUse: 邮件营销、EDM、newsletter、群发、订阅者管理、邮件�
 - 数据：`get_campaign_stats` `get_campaign_analytics` `list_bounces` `get_dashboard_charts`
 
 stdio 连接配置见仓库 `deploy/mcp-config.example.json`。用**专门的 API 用户**，只授予所需权限与列表，不要用管理员账号。凭据走环境变量，不写进代码或提交。
+
+## 两种模式：先判再用（重要）
+
+开一个任务时，先判断用户处在哪种模式，选错会导致流程卡死或误发：
+
+| 模式 | 何时用 | 后端 | 会不会真发信 |
+|---|---|---|---|
+| **演练模式**（simulation） | 用户想**测试/演练/演示完整流程**，或**还没连真实 listmonk / 没有 MCP 工具** | `scripts/simulator.py`，状态存本地 JSON | ❌ 绝不，纯模拟 |
+| **真实模式**（live） | 用户已配好 MCP + listmonk + 发信账号，要真正操作名单和发信 | `mcp__listmonk__*` 工具 | ✅ 会，受闸门约束 |
+
+**决策规则：**
+- 用户说"测试 / 演练 / 走一遍流程 / 我还没接 listmonk / 先看看效果" → **演练模式**，直接用 `simulator.py`，不要去找 MCP 工具。
+- 用户说"给我的名单发 / 连我的 listmonk / 真实的" → **真实模式**，走 MCP。
+- 拿不准就问一句"你是想先演练（不发信）还是接真实平台？"——默认演练，安全。
+
+演练模式的全部命令都打印一条 JSON（含 `ok` / `message` / 结构化数据），逐条执行即可驱动完整流程。完整对话脚本见 `docs/WALKTHROUGH.md`。
 
 ## 硬闸门（不可绕过）
 
@@ -100,6 +116,8 @@ listmonk 只给原始数字。趋势、A/B 对比、异常诊断、优化建议�
 - `references/mcp-and-integration.md` — MCP 工具映射、接入 dsh/WorkBuddy/自研 agent、权限、发件商 profile
 - `references/campaign-status.md` — 发送状态机、进度计数、撤销三档、定时职责边界（新增）
 - `references/analytics.md` — 标准字段、活跃度溯源、采集与分析口径（新增）
+- `docs/WALKTHROUGH.md` — 演练模式完整对话脚本（新对话照着走就能测完整流程）
+- `scripts/simulator.py` — 本地演练后端（`python scripts/simulator.py state` 看当前状态；`reset` 重来）
 
 ## 边界
 

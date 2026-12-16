@@ -1,5 +1,20 @@
 # Changelog
 
+## v1.2.0 (2026-12-16)
+
+新增「演练模式」——让用户在全新 WorkBuddy 对话里，纯靠对话就能走完整邮件营销流程并验收，无需真实 listmonk / MCP / 发信账号。
+
+**新增**
+- `scripts/simulator.py`：状态化本地演练后端（19 条命令，状态存本地 JSON，多轮对话连续）。覆盖初始化→导入→活跃分群实时计数→模板（含退订校验）→草稿→预览→种子测试→六项确认包→人工批准→排期→状态进度→推进发送→暂停/恢复/撤销三档→采集快照→分析。复用真实 `models.py` / `analyze.py`，分析数字与真实部署一致
+- 发送闸门在演练里同样强制：未批准禁止排期/推进，确认包六项不齐禁止批准，非法状态迁移被拒
+- `tests/test_simulation.py`：演练模式端到端测试，23 项断言（闸门、状态机、撤销三档、近似值、分析复用、状态持久化）
+- `docs/WALKTHROUGH.md`：新对话可直接照着念的 12 步完整对话脚本 + 验收要点，标注 agent 该跑哪条命令、该放行还是拒绝
+
+**变更**
+- `SKILL.md`：frontmatter description 加入演练触发词；新增「两种模式：先判再用」章节（演练 vs 真实的决策规则）；按需加载清单加入 WALKTHROUGH / simulator
+
+**验证**：全量回归全绿——test_pipeline 6 PASS、test_collect_e2e 6 PASS、test_simulation 23 PASS、5 文件 py_compile OK。演练全程不真实发信、不碰真实资源。
+
 ## v1.1.0 (2026-12-16)
 
 完成剩余开发 + 测试验收方案。
