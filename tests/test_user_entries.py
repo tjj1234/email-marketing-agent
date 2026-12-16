@@ -74,6 +74,14 @@ def main():
     _, r = run(["confirmation", "--campaign", "1"])
     check("confirmation blocks incomplete domain auth", (not r["ok"]) and "authentication" in r.get("missing", []), str(r))
 
+    # 4. malformed emails must be skipped (found in acceptance-report recheck)
+    run(["reset"])
+    messy = "good@x.com\nbad@@bad\na@\n@b.com\nplainaddress\nAlso.Good+tag@y.co.uk"
+    _, r = run(["upload-emails", "--text", messy, "--tag", "active"])
+    # only good@x.com and Also.Good+tag@y.co.uk are valid -> 2 imported, 4 skipped
+    check("malformed emails skipped, valid kept", r["ok"] and r["imported"] == 2 and r["skipped"] == 4, str(r))
+    check("no malformed email stored", r["total"] == 2, str(r))
+
     print(f"\nRESULT: {len(PASS)} PASS / {len(FAIL)} FAIL")
     if FAIL:
         print("FAILED: " + ", ".join(FAIL))

@@ -182,6 +182,18 @@ def cmd_init(args, state):
                 provider=state["provider"])
 
 
+def _valid_email(email: str) -> bool:
+    """Basic public-email format check.
+
+    Rejects malformed addresses (bad@@bad, a@, @b.com, plainaddress,
+    no-dot domains) that would otherwise inflate the confirmed audience count
+    and, in a real deployment, turn into bounces that damage sender reputation.
+    Deliberately conservative: only accepts local@domain.tld form.
+    """
+    import re
+    return bool(re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email))
+
+
 def _add_subscribers(state, rows: list[dict], tags: list[str] | None = None) -> tuple[int, int]:
     """Upsert subscriber rows by email. Returns (added, skipped).
 
@@ -194,7 +206,7 @@ def _add_subscribers(state, rows: list[dict], tags: list[str] | None = None) -> 
     index = {s["email"]: i for i, s in enumerate(state["subscribers"])}
     for row in rows:
         email = (row.get("email") or "").strip()
-        if not email or "@" not in email:
+        if not email or not _valid_email(email):
             skipped += 1
             continue
         raw = dict(row)
