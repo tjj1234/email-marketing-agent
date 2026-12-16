@@ -1,0 +1,51 @@
+{
+  "_comment": "Example production-DB mapping. Copy and fill with YOUR real table/column names, then set config.json database.type='mapped_postgresql' and database.mapping=this file. Analysis layer + user-facing standard fields do not change. Fields mapped to null are unsupported and skipped. Identifiers must match [A-Za-z_][A-Za-z0-9_]*.",
+  "Subscriber": {
+    "table": "t_user",
+    "columns": {
+      "email": "email_addr",
+      "name": "display_name",
+      "status": "state",
+      "tags": "labels_json",
+      "subscribed_at": "created_ts",
+      "last_engaged_at": "last_open_ts",
+      "engagement_score": "score"
+    }
+  },
+  "Campaign": {
+    "table": "t_campaign",
+    "columns": {
+      "id": "campaign_id",
+      "subject": "title",
+      "status": "state",
+      "to_send": "target_count",
+      "sent": "submitted_count",
+      "send_at": "scheduled_ts",
+      "started_at": "started_ts"
+    }
+  },
+  "StatsSnapshot": {
+    "table": "t_campaign_stats",
+    "columns": {
+      "campaign_id": "campaign_id",
+      "sent": "sent",
+      "delivered": "delivered",
+      "views": "viewed",
+      "clicks": "clicked",
+      "bounces": "bounced",
+      "complaints": "complained",
+      "unsubscribes": "unsubed",
+      "captured_at": "snapshot_ts"
+    }
+  },
+  "ProviderProfile": {
+    "table": "t_sender_profile",
+    "columns": {
+      "name": "profile_name",
+      "max_per_day": "daily_cap",
+      "rate_per_min": "rpm",
+      "supports_batch": "batch_ok",
+      "bounce_webhook": "bounce_hook"
+    }
+  }
+}

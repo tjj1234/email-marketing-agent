@@ -260,13 +260,257 @@ class PostgresAdapter(DataAdapter):
         self.conn.commit()
 
 
+import time
+import logging
+
+log = logging.getLogger("email-marketing.db")
+
+
+class SchemaMapping:
+    """Declarative map: standard model field -> physical table/column.
+
+    This is the heart of 'switch DB by config, not by code'. A future production
+    DB supplies a mapping JSON describing its real table/column names; the
+    MappedSQLAdapter reads/writes purely through this map. The analysis layer
+    and the user-facing standard fields never change.
+
+    Structure (one entry per standard object):
+    {
+      "Subscriber": {
+        "table": "t_user",
+        "columns": {
+          "email": "email_addr", "name": "display_name", "status": "state",
+          "tags": "labels_json", "subscribed_at": "created_ts",
+          "last_engaged_at": "last_open_ts", "engagement_score": "score"
+        }
+      },
+      ...
+    }
+    Fields set to null are treated as "not available" and skipped.
+    """
+    OBJECTS = ("Subscriber", "Campaign", "StatsSnapshot", "ProviderProfile")
+
+    def __init__(self, mapping: dict):
+        self.raw = mapping
+        for obj in self.OBJECTS:
+            if obj in mapping and "table" not in mapping[obj]:
+                raise ValueError(f"mapping[{obj}] missing 'table'")
+
+    def table(self, obj: str) -> str:
+        return self.raw[obj]["table"]
+
+    def col(self, obj: str, standard_field: str) -> str | None:
+        return self.raw.get(obj, {}).get("columns", {}).get(standard_field)
+
+    @classmethod
+    def from_file(cls, path: str | Path) -> "SchemaMapping":
+        import json
+        return cls(json.loads(Path(path).read_text(encoding="utf-8")))
+
+    @classmethod
+    def default(cls) -> "SchemaMapping":
+        """The em_* standard schema shipped in schema/standard_model.sql."""
+        return cls({
+            "Subscriber": {"table": "em_subscribers", "columns": {
+                "email": "email", "name": "name", "status": "status", "tags": "tags",
+                "subscribed_at": "subscribed_at", "last_engaged_at": "last_engaged_at",
+                "engagement_score": "engagement_score"}},
+            "Campaign": {"table": "em_campaigns", "columns": {
+                "id": "id", "subject": "subject", "status": "status",
+                "to_send": "to_send", "sent": "sent", "send_at": "send_at",
+                "started_at": "started_at"}},
+            "StatsSnapshot": {"table": "em_stats_snapshots", "columns": {
+                "campaign_id": "campaign_id", "sent": "sent", "delivered": "delivered",
+                "views": "views", "clicks": "clicks", "bounces": "bounces",
+                "complaints": "complaints", "unsubscribes": "unsubscribes",
+                "captured_at": "captured_at"}},
+            "ProviderProfile": {"table": "em_provider_profiles", "columns": {
+                "name": "name", "max_per_day": "max_per_day", "rate_per_min": "rate_per_min",
+                "supports_batch": "supports_batch", "bounce_webhook": "bounce_webhook"}},
+        })
+
+
+class MappedSQLAdapter(DataAdapter):
+    """Fully config-driven PostgreSQL adapter: every read/write goes through a
+    SchemaMapping, so a production DB with different table/column names needs
+    only a mapping JSON -- zero new adapter code. The analysis layer and the
+    user-facing standard fields never change.
+
+    Does NOT create schema (a production DB owns its own DDL). Connect uses
+    retry with backoff for transient network/proxy hiccups.
+
+    Config: {"type": "mapped_postgresql", "dsn": "...", "mapping": "path.json"|{...}}
+    """
+    def __init__(self, dsn: str, mapping=None, retries: int = 3, backoff: float = 0.5):
+        self.mapping = (SchemaMapping.from_file(mapping) if isinstance(mapping, (str, Path))
+                        else SchemaMapping(mapping) if isinstance(mapping, dict)
+                        else SchemaMapping.default())
+        self._retries, self._backoff = retries, backoff
+        try:
+            import psycopg
+        except ImportError as e:
+            raise RuntimeError("MappedSQLAdapter needs: pip install 'psycopg[binary]'") from e
+        self.conn = self._connect_with_retry(dsn, psycopg)
+
+    @staticmethod
+    def _ident(name: str) -> str:
+        # Identifiers come from a trusted local mapping file, but still reject
+        # anything that isn't a plain SQL identifier to avoid injection.
+        import re
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            raise ValueError(f"unsafe SQL identifier in mapping: {name!r}")
+        return '"' + name + '"'
+
+    def _connect_with_retry(self, dsn, psycopg):
+        last = None
+        for attempt in range(1, self._retries + 1):
+            try:
+                return psycopg.connect(dsn, connect_timeout=10)
+            except Exception as e:
+                last = e
+                log.warning("DB connect attempt %d/%d failed: %s", attempt, self._retries, e)
+                if attempt < self._retries:
+                    time.sleep(self._backoff * attempt)
+        raise RuntimeError(f"DB connect failed after {self._retries} attempts") from last
+
+    def _cols(self, obj, *fields):
+        cols = [self.mapping.col(obj, f) for f in fields]
+        if any(c is None for c in cols):
+            raise ValueError(f"mapping missing column for {obj}:{fields} -> {cols}")
+        return ", ".join(self._ident(c) for c in cols)
+
+    def _table(self, obj):
+        return self._ident(self.mapping.table(obj))
+
+    def upsert_subscriber(self, sub: Subscriber) -> None:
+        m = self.mapping
+        fields = ["email", "name", "status", "tags", "subscribed_at", "last_engaged_at", "engagement_score"]
+        cols = self._cols("Subscriber", *fields)
+        pk = self._ident(m.col("Subscriber", "email"))
+        tags_col = self._ident(m.col("Subscriber", "tags"))
+        ph = ", ".join(["%s"] * len(fields))
+        updates = ", ".join(f"{self._ident(m.col('Subscriber', f))}=EXCLUDED.{self._ident(m.col('Subscriber', f))}"
+                            for f in fields if f != "email")
+        q = (f"INSERT INTO {self._table('Subscriber')} ({cols}) VALUES ({ph}) "
+             f"ON CONFLICT ({pk}) DO UPDATE SET {updates}")
+        vals = (sub.email, sub.name, sub.status, json.dumps(sub.tags, ensure_ascii=False),
+                sub.subscribed_at, sub.last_engaged_at, sub.engagement_score)
+        with self.conn.cursor() as cur:
+            cur.execute(q, vals)
+        self.conn.commit()
+
+    def get_subscribers(self, active_within_days: Optional[int] = None) -> list[Subscriber]:
+        m = self.mapping
+        fields = ["email", "name", "status", "tags", "subscribed_at", "last_engaged_at", "engagement_score"]
+        q = f"SELECT {self._cols('Subscriber', *fields)} FROM {self._table('Subscriber')}"
+        with self.conn.cursor() as cur:
+            cur.execute(q)
+            rows = cur.fetchall()
+        out = []
+        for r in rows:
+            tags = r[3]
+            if isinstance(tags, str):
+                try:
+                    tags = json.loads(tags)
+                except Exception:
+                    tags = []
+            out.append(Subscriber(
+                email=r[0], name=r[1] or "", status=r[2] or "active", tags=list(tags or []),
+                subscribed_at=_parse_dt(r[4]), last_engaged_at=_parse_dt(r[5]),
+                engagement_score=float(r[6] or 0),
+            ))
+        if active_within_days is not None:
+            out = [s for s in out if s.is_active(active_within_days)]
+        return out
+
+    def upsert_campaign(self, camp: Campaign) -> None:
+        m = self.mapping
+        fields = ["id", "subject", "status", "to_send", "sent", "send_at", "started_at"]
+        cols = self._cols("Campaign", *fields)
+        pk = self._ident(m.col("Campaign", "id"))
+        ph = ", ".join(["%s"] * len(fields))
+        updates = ", ".join(f"{self._ident(m.col('Campaign', f))}=EXCLUDED.{self._ident(m.col('Campaign', f))}"
+                            for f in fields if f != "id")
+        q = (f"INSERT INTO {self._table('Campaign')} ({cols}) VALUES ({ph}) "
+             f"ON CONFLICT ({pk}) DO UPDATE SET {updates}")
+        with self.conn.cursor() as cur:
+            cur.execute(q, (camp.id, camp.subject, camp.status, camp.to_send, camp.sent,
+                            camp.send_at, camp.started_at))
+        self.conn.commit()
+
+    def get_campaign(self, campaign_id: int) -> Optional[Campaign]:
+        m = self.mapping
+        fields = ["id", "subject", "status", "to_send", "sent", "send_at", "started_at"]
+        q = (f"SELECT {self._cols('Campaign', *fields)} FROM {self._table('Campaign')} "
+             f"WHERE {self._ident(m.col('Campaign','id'))}=%s")
+        with self.conn.cursor() as cur:
+            cur.execute(q, (campaign_id,))
+            r = cur.fetchone()
+        if not r:
+            return None
+        return Campaign(id=r[0], subject=r[1], status=r[2], to_send=r[3], sent=r[4],
+                        send_at=_parse_dt(r[5]), started_at=_parse_dt(r[6]))
+
+    def save_stats(self, stats: StatsSnapshot) -> None:
+        m = self.mapping
+        fields = ["campaign_id", "sent", "delivered", "views", "clicks", "bounces",
+                  "complaints", "unsubscribes", "captured_at"]
+        cols = self._cols("StatsSnapshot", *fields)
+        ph = ", ".join(["%s"] * len(fields))
+        q = f"INSERT INTO {self._table('StatsSnapshot')} ({cols}) VALUES ({ph})"
+        with self.conn.cursor() as cur:
+            cur.execute(q, (stats.campaign_id, stats.sent, stats.delivered, stats.views,
+                            stats.clicks, stats.bounces, stats.complaints, stats.unsubscribes,
+                            stats.captured_at or datetime.now()))
+        self.conn.commit()
+
+    def get_stats_history(self, campaign_id: Optional[int] = None) -> list[StatsSnapshot]:
+        m = self.mapping
+        fields = ["campaign_id", "sent", "delivered", "views", "clicks", "bounces",
+                  "complaints", "unsubscribes", "captured_at"]
+        q = f"SELECT {self._cols('StatsSnapshot', *fields)} FROM {self._table('StatsSnapshot')}"
+        params = ()
+        if campaign_id is not None:
+            q += f" WHERE {self._ident(m.col('StatsSnapshot','campaign_id'))}=%s"
+            params = (campaign_id,)
+        q += f" ORDER BY {self._ident(m.col('StatsSnapshot','captured_at'))}"
+        with self.conn.cursor() as cur:
+            cur.execute(q, params)
+            rows = cur.fetchall()
+        return [StatsSnapshot(
+            campaign_id=r[0], sent=r[1], delivered=r[2], views=r[3], clicks=r[4],
+            bounces=r[5], complaints=r[6], unsubscribes=r[7], captured_at=_parse_dt(r[8]),
+        ) for r in rows]
+
+    def save_profile(self, profile: ProviderProfile) -> None:
+        m = self.mapping
+        fields = ["name", "max_per_day", "rate_per_min", "supports_batch", "bounce_webhook"]
+        cols = self._cols("ProviderProfile", *fields)
+        pk = self._ident(m.col("ProviderProfile", "name"))
+        ph = ", ".join(["%s"] * len(fields))
+        updates = ", ".join(f"{self._ident(m.col('ProviderProfile', f))}=EXCLUDED.{self._ident(m.col('ProviderProfile', f))}"
+                            for f in fields if f != "name")
+        q = (f"INSERT INTO {self._table('ProviderProfile')} ({cols}) VALUES ({ph}) "
+             f"ON CONFLICT ({pk}) DO UPDATE SET {updates}")
+        with self.conn.cursor() as cur:
+            cur.execute(q, (profile.name, profile.max_per_day, profile.rate_per_min,
+                            profile.supports_batch, profile.bounce_webhook))
+        self.conn.commit()
+
+
 def get_adapter(config: dict) -> DataAdapter:
-    """Factory. config example: {"type": "sqlite", "path": "em.db"}
-    or {"type": "postgresql", "dsn": "postgresql://..."}.
+    """Factory. Config types:
+      - {"type": "sqlite", "path": "em.db"}
+      - {"type": "postgresql", "dsn": "postgresql://..."}
+      - {"type": "mapped_postgresql", "dsn": "...", "mapping": "path.json"|{...}}
+        -> production DB with custom table/column names; no code change needed.
     """
     kind = config.get("type", "sqlite").lower()
     if kind == "sqlite":
         return SQLiteAdapter(config.get("path", ":memory:"))
     if kind == "postgresql":
         return PostgresAdapter(config["dsn"])
+    if kind == "mapped_postgresql":
+        return MappedSQLAdapter(config["dsn"], config.get("mapping"),
+                                config.get("retries", 3), config.get("backoff", 0.5))
     raise ValueError(f"Unknown adapter type: {kind}")

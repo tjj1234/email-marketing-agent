@@ -45,6 +45,19 @@ def _as_int(v) -> int:
         return 0
 
 
+def _as_dt(v):
+    """Parse an ISO datetime string from the API into a datetime object.
+    The standard model expects datetime; passing raw strings breaks is_active()
+    and any date arithmetic downstream.
+    """
+    if not v or isinstance(v, datetime):
+        return v
+    try:
+        return datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+
+
 def collect_campaigns(base_url, user, password, campaign_id=None) -> list[Campaign]:
     if campaign_id is not None:
         data = _request(base_url, user, password, f"campaigns/{campaign_id}")
@@ -61,8 +74,8 @@ def collect_campaigns(base_url, user, password, campaign_id=None) -> list[Campai
                 status=c.get("status") or "draft",
                 to_send=_as_int(c.get("to_send")),
                 sent=_as_int(c.get("sent")),
-                send_at=c.get("send_at"),
-                started_at=c.get("started_at"),
+                send_at=_as_dt(c.get("send_at")),
+                started_at=_as_dt(c.get("started_at")),
             ))
     return out
 
@@ -98,8 +111,8 @@ def collect_subscribers(base_url, user, password, query="") -> list[Subscriber]:
                 name=s.get("name") or "",
                 status=s.get("status") or "active",
                 tags=s.get("tags") or [],
-                subscribed_at=s.get("created_at"),
-                last_engaged_at=s.get("last_engaged_at"),
+                subscribed_at=_as_dt(s.get("created_at") or s.get("subscribed_at")),
+                last_engaged_at=_as_dt(s.get("last_engaged_at")),
                 engagement_score=float(s.get("engagement_score") or 0),
             ))
     return out
@@ -141,12 +154,21 @@ def main(argv=None):
         return 0
 
     adapter = get_adapter(cfg.get("database", {"type": "sqlite", "path": "em.db"}))
-    for c in campaigns:
-        adapter.upsert_campaign(c)
-    for s in snapshots:
-        adapter.save_stats(s)
-    for sub in subscribers:
-        adapter.upsert_subscriber(sub)
+    try:
+        for c in campaigns:
+            adapter.upsert_campaign(c)
+        for s in snapshots:
+            adapter.save_stats(s)
+        for sub in subscribers:
+            adapter.upsert_subscriber(sub)
+    finally:
+        # Release the DB handle (Windows locks the file until closed).
+        conn = getattr(adapter, "conn", None)
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
     print(f"OK: {len(campaigns)} campaigns, {len(snapshots)} snapshots, {len(subscribers)} subscribers")
     return 0
 

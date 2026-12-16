@@ -1,5 +1,22 @@
 # Changelog
 
+## v1.1.0 (2026-12-16)
+
+完成剩余开发 + 测试验收方案。
+
+**新增**
+- `scripts/db.py`：`SchemaMapping` 配置驱动映射 + `MappedSQLAdapter`（切正式库只提供映射 JSON，零新代码）+ 连接重试；标识符注入拦截
+- `examples/schema-mapping.json`：生产库映射示例
+- `tests/test_collect_e2e.py`：mock listmonk REST server 的采集端到端测试（认证/字段映射/入库/分析）
+- `docs/ACCEPTANCE.md`：三阶段验收方案（A 离线功能 / B 联调 / C 发送闸门与合规）与勾选清单
+
+**修复（端到端测试抓到的真实 bug）**
+- `collect.py`：API 返回的时间字符串未解析成 datetime，导致 `is_active()` 崩溃；现用 `_as_dt` 统一解析
+- `models.py`：`is_active()` 在 aware/naive datetime 混合时抛 TypeError，现兼容两种
+- `collect.py`：采集结束未关闭 DB 连接（Windows 锁文件），现 try/finally 关闭
+
+**验证**：全量回归全绿——4 文件编译通过、test_pipeline 6 PASS、test_collect_e2e 6 PASS、mapping 测试 5 项 PASS；脱敏扫描零命中。
+
 ## v1.0.0 (2026-12-16)
 
 首个开源版本，整合多轮产品讨论与 v2.1 产品文档的全部决策。

@@ -30,7 +30,14 @@ class Subscriber:
             return True
         if self.last_engaged_at is None:
             return False
-        return (datetime.now() - self.last_engaged_at).days <= within_days
+        now = datetime.now()
+        engaged = self.last_engaged_at
+        # Tolerate mixed aware/naive datetimes (APIs often return tz-aware ISO).
+        if now.tzinfo is None and engaged.tzinfo is not None:
+            now = now.replace(tzinfo=engaged.tzinfo)
+        elif now.tzinfo is not None and engaged.tzinfo is None:
+            engaged = engaged.replace(tzinfo=now.tzinfo)
+        return abs((now - engaged).days) <= within_days
 
 
 @dataclass
